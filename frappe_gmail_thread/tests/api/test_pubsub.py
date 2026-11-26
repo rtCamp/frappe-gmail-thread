@@ -17,6 +17,8 @@ from frappe_gmail_thread.tests import (
 from frappe_gmail_thread.utils.sync_pause import pause_sync
 
 PUBSUB_MODULE = "frappe_gmail_thread.api.pubsub"
+PUBSUB_TOKEN = "test-pubsub-token"
+TOKEN_FIELD = "custom_gmail_pubsub_token"
 
 
 def _build_request(message_dict):
@@ -24,6 +26,14 @@ def _build_request(message_dict):
     inner = json.dumps(message_dict).encode()
     encoded = base64.b64encode(inner).decode()
     return json.dumps({"message": {"data": encoded}})
+
+
+def _mock_request(body, token=PUBSUB_TOKEN):
+    """A push request carrying `body`, with `token` as the ?token of the push endpoint URL."""
+    request = MagicMock()
+    request.get_data.return_value = body
+    request.args = {} if token is None else {"token": token}
+    return request
 
 
 class TestPubsubCallback(IntegrationTestCase):
@@ -38,16 +48,111 @@ class TestPubsubCallback(IntegrationTestCase):
         set_password_field("Gmail Account", account.name, "refresh_token", "rt")
         cls.account = account.name
 
+    def test_allows_push_when_no_token_configured(self):
+        """Backward compatible: with no PubSub Token set, a push is processed as before (the token check is skipped), so upgrading does not break an existing subscription."""
+        body = _build_request({"emailAddress": TEST_USER, "historyId": 500})
+        request = _mock_request(body, token=None)
+        frappe.db.set_value("User", TEST_USER, "user_type", "System User")
+        with change_settings(
+            "Google Settings",
+            enable=1,
+            custom_gmail_sync_in_realtime=1,
+            custom_gmail_pubsub_topic="topic",
+            custom_gmail_pubsub_token="",
+        ):
+            with (
+                patch(f"{PUBSUB_MODULE}.frappe.request", request),
+                patch(f"{PUBSUB_MODULE}.is_job_enqueued", return_value=False),
+                patch(f"{PUBSUB_MODULE}.frappe.enqueue") as mock_enqueue,
+            ):
+                result = callback()
+        self.assertEqual(result, "OK")
+        mock_enqueue.assert_called_once()
+
+    def test_rejects_missing_or_wrong_token(self):
+        """callback refuses a push whose ?token is absent or does not match the configured PubSub Token, before any sync is queued."""
+        body = _build_request({"emailAddress": TEST_USER, "historyId": 100})
+        request = _mock_request(body)
+        # a mailbox that would sync if the check let the push through
+        frappe.db.set_value("User", TEST_USER, "user_type", "System User")
+        with change_settings(
+            "Google Settings",
+            enable=1,
+            custom_gmail_sync_in_realtime=1,
+            custom_gmail_pubsub_topic="topic",
+            custom_gmail_pubsub_token=PUBSUB_TOKEN,
+        ):
+            with (
+                patch(f"{PUBSUB_MODULE}.frappe.request", request),
+                patch(f"{PUBSUB_MODULE}.is_job_enqueued", return_value=False),
+                patch(f"{PUBSUB_MODULE}.frappe.enqueue") as mock_enqueue,
+            ):
+                for token in (None, "", "wrong", PUBSUB_TOKEN.upper()):
+                    request.args = {} if token is None else {"token": token}
+                    with self.assertRaises(frappe.AuthenticationError):
+                        callback()
+        mock_enqueue.assert_not_called()
+
+    def test_rejects_push_when_stored_token_cannot_be_decrypted(self):
+        """A token that is set but unreadable (a site restored with another encryption_key) refuses every push instead of switching the check off, and Frappe's decrypt message is not left for the caller."""
+        body = _build_request({"emailAddress": TEST_USER, "historyId": 500})
+        request = _mock_request(body)
+        frappe.db.set_value("User", TEST_USER, "user_type", "System User")
+        self.addCleanup(frappe.clear_messages)
+        auth = frappe.qb.Table("__Auth")
+        with change_settings(
+            "Google Settings",
+            enable=1,
+            custom_gmail_sync_in_realtime=1,
+            custom_gmail_pubsub_topic="topic",
+            custom_gmail_pubsub_token=PUBSUB_TOKEN,
+        ):
+            (
+                frappe.qb.update(auth)
+                .set(auth.password, "not-decryptable")
+                .where(
+                    (auth.doctype == "Google Settings")
+                    & (auth.fieldname == TOKEN_FIELD)
+                )
+                .run()
+            )
+            with (
+                patch(f"{PUBSUB_MODULE}.frappe.request", request),
+                patch(f"{PUBSUB_MODULE}.is_job_enqueued", return_value=False),
+                patch(f"{PUBSUB_MODULE}.frappe.enqueue") as mock_enqueue,
+            ):
+                for token in (None, "", PUBSUB_TOKEN):
+                    request.args = {} if token is None else {"token": token}
+                    with self.assertRaises(frappe.AuthenticationError):
+                        callback()
+        mock_enqueue.assert_not_called()
+        self.assertNotIn("ncryption", str(frappe.local.message_log))
+
+    def test_token_is_checked_before_the_body_is_read(self):
+        """A push without a valid token is refused before its body is read, so an unauthenticated caller cannot reach the body parsing."""
+        request = _mock_request("[]", token=None)
+        with change_settings(
+            "Google Settings",
+            enable=1,
+            custom_gmail_sync_in_realtime=1,
+            custom_gmail_pubsub_topic="topic",
+            custom_gmail_pubsub_token=PUBSUB_TOKEN,
+        ):
+            with patch(f"{PUBSUB_MODULE}.frappe.request", request):
+                with self.assertRaises(frappe.AuthenticationError):
+                    callback()
+        request.get_data.assert_not_called()
+
     def test_returns_ok_without_enqueue_when_google_settings_disabled(self):
         """callback returns 'OK' without enqueuing when Google Settings.enable=0."""
         body = _build_request({"emailAddress": TEST_USER, "historyId": 100})
-        request = MagicMock()
-        request.get_data.return_value = body
+        request = _mock_request(body)
         with change_settings(
             "Google Settings",
             enable=0,
             custom_gmail_sync_in_realtime=1,
             custom_gmail_pubsub_topic="topic",
+            custom_gmail_pubsub_token=PUBSUB_TOKEN,
         ):
             with (
                 patch(f"{PUBSUB_MODULE}.frappe.request", request),
@@ -60,13 +165,13 @@ class TestPubsubCallback(IntegrationTestCase):
     def test_returns_ok_without_enqueue_when_realtime_disabled(self):
         """callback returns 'OK' without enqueuing when custom_gmail_sync_in_realtime=0."""
         body = _build_request({"emailAddress": TEST_USER, "historyId": 100})
-        request = MagicMock()
-        request.get_data.return_value = body
+        request = _mock_request(body)
         with change_settings(
             "Google Settings",
             enable=1,
             custom_gmail_sync_in_realtime=0,
             custom_gmail_pubsub_topic="topic",
+            custom_gmail_pubsub_token=PUBSUB_TOKEN,
         ):
             with (
                 patch(f"{PUBSUB_MODULE}.frappe.request", request),
@@ -79,8 +184,7 @@ class TestPubsubCallback(IntegrationTestCase):
     def test_returns_ok_without_enqueue_when_no_topic_configured(self):
         """callback returns 'OK' without enqueuing when custom_gmail_pubsub_topic is empty."""
         body = _build_request({"emailAddress": TEST_USER, "historyId": 100})
-        request = MagicMock()
-        request.get_data.return_value = body
+        request = _mock_request(body)
         with change_settings(
             "Google Settings",
             enable=1,
@@ -98,14 +202,14 @@ class TestPubsubCallback(IntegrationTestCase):
     def test_enqueues_sync_job_for_matching_system_user(self):
         """callback decodes the base64 payload, looks up the System User by email, and enqueues a gmail_thread_sync_<user> job."""
         body = _build_request({"emailAddress": TEST_USER, "historyId": 500})
-        request = MagicMock()
-        request.get_data.return_value = body
+        request = _mock_request(body)
         frappe.db.set_value("User", TEST_USER, "user_type", "System User")
         with change_settings(
             "Google Settings",
             enable=1,
             custom_gmail_sync_in_realtime=1,
             custom_gmail_pubsub_topic="topic",
+            custom_gmail_pubsub_token=PUBSUB_TOKEN,
         ):
             with (
                 patch(f"{PUBSUB_MODULE}.frappe.request", request),
@@ -122,14 +226,14 @@ class TestPubsubCallback(IntegrationTestCase):
     def test_does_not_reenqueue_when_job_already_running(self):
         """callback skips enqueue when is_job_enqueued returns True for the user's sync job."""
         body = _build_request({"emailAddress": TEST_USER, "historyId": 500})
-        request = MagicMock()
-        request.get_data.return_value = body
+        request = _mock_request(body)
         frappe.db.set_value("User", TEST_USER, "user_type", "System User")
         with change_settings(
             "Google Settings",
             enable=1,
             custom_gmail_sync_in_realtime=1,
             custom_gmail_pubsub_topic="topic",
+            custom_gmail_pubsub_token=PUBSUB_TOKEN,
         ):
             with (
                 patch(f"{PUBSUB_MODULE}.frappe.request", request),
@@ -143,13 +247,13 @@ class TestPubsubCallback(IntegrationTestCase):
         """A malformed JSON payload inside the base64 blob is captured via frappe.log_error and the endpoint still returns 'OK'."""
         bad_inner = base64.b64encode(b"not-json{{{").decode()
         body = json.dumps({"message": {"data": bad_inner}})
-        request = MagicMock()
-        request.get_data.return_value = body
+        request = _mock_request(body)
         with change_settings(
             "Google Settings",
             enable=1,
             custom_gmail_sync_in_realtime=1,
             custom_gmail_pubsub_topic="topic",
+            custom_gmail_pubsub_token=PUBSUB_TOKEN,
         ):
             with (
                 patch(f"{PUBSUB_MODULE}.frappe.request", request),
@@ -162,13 +266,13 @@ class TestPubsubCallback(IntegrationTestCase):
         mock_enqueue.assert_not_called()
 
     def _post(self, message_dict):
-        request = MagicMock()
-        request.get_data.return_value = _build_request(message_dict)
+        request = _mock_request(_build_request(message_dict))
         with change_settings(
             "Google Settings",
             enable=1,
             custom_gmail_sync_in_realtime=1,
             custom_gmail_pubsub_topic="topic",
+            custom_gmail_pubsub_token=PUBSUB_TOKEN,
         ):
             with (
                 patch(f"{PUBSUB_MODULE}.frappe.request", request),
@@ -202,8 +306,7 @@ class TestPubsubCallback(IntegrationTestCase):
     def test_does_not_enqueue_sync_for_paused_mailbox(self):
         """A notification for a mailbox Gmail asked to back off is acknowledged without queuing a sync."""
         body = _build_request({"emailAddress": TEST_USER, "historyId": 500})
-        request = MagicMock()
-        request.get_data.return_value = body
+        request = _mock_request(body)
         frappe.db.set_value("User", TEST_USER, "user_type", "System User")
         pause_sync(TEST_USER, 60)
         self.addCleanup(
@@ -214,6 +317,7 @@ class TestPubsubCallback(IntegrationTestCase):
             enable=1,
             custom_gmail_sync_in_realtime=1,
             custom_gmail_pubsub_topic="topic",
+            custom_gmail_pubsub_token=PUBSUB_TOKEN,
         ):
             with (
                 patch(f"{PUBSUB_MODULE}.frappe.request", request),
@@ -225,14 +329,69 @@ class TestPubsubCallback(IntegrationTestCase):
         mock_enqueue.assert_not_called()
 
 
-class TestPubsubCallbackRoute(FrappeAPITestCase):
-    """Calls the endpoint through Frappe's request handling, where the HTTP method is enforced."""
+def _google_settings_with_token(token):
+    """Stand-in for the saved Google Settings: real-time sync on and `token` as the PubSub Token.
 
-    def test_accepts_post_from_guest(self):
-        """Pub/Sub push requests (POST, no session) reach the callback."""
-        response = self.post(
-            self.method("frappe_gmail_thread.api.pubsub.callback"), {"message": {}}
+    The route tests' request is served on another DB connection, so it could only read
+    settings that were committed, and a committed save runs Google Settings' on_update,
+    which re-registers the real Gmail watches. The password store itself is covered by
+    TestPubsubCallback, which saves a real token.
+    """
+
+    def get_password(fieldname, raise_exception=True):
+        if fieldname != TOKEN_FIELD:
+            raise frappe.ValidationError(fieldname)
+        return token
+
+    return frappe._dict(
+        {
+            "enable": 1,
+            "custom_gmail_sync_in_realtime": 1,
+            "custom_gmail_pubsub_topic": "topic",
+            TOKEN_FIELD: "*" * len(token),  # a saved Password field holds a mask
+            "get_password": get_password,
+        }
+    )
+
+
+class TestPubsubCallbackRoute(FrappeAPITestCase):
+    """Calls the endpoint through Frappe's request handling: the HTTP method is enforced and the ?token arrives the way a real Pub/Sub push (a JSON POST) delivers it."""
+
+    def _push(self, query="", body=None, token=PUBSUB_TOKEN):
+        settings = _google_settings_with_token(token)
+        get_single = frappe.get_single
+
+        def fake_get_single(doctype, *args, **kwargs):
+            if doctype == "Google Settings":
+                return settings
+            return get_single(doctype, *args, **kwargs)
+
+        with patch(f"{PUBSUB_MODULE}.frappe.get_single", fake_get_single):
+            return self.post(
+                self.method("frappe_gmail_thread.api.pubsub.callback") + query,
+                body or {"message": {}},
+            )
+
+    def test_accepts_json_push_with_token_in_url(self):
+        """A guest JSON POST whose push endpoint URL carries the right ?token reaches the callback."""
+        response = self._push(f"?token={PUBSUB_TOKEN}")
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json["message"], "OK")
+
+    def test_rejects_json_push_without_token_in_url(self):
+        """A missing or wrong ?token is a 401; a token in the JSON body does not count."""
+        cases = (
+            ("", None),
+            ("?token=wrong", None),
+            ("", {"message": {}, "token": PUBSUB_TOKEN}),
         )
+        for query, body in cases:
+            response = self._push(query, body)
+            self.assertEqual(response.status_code, 401, (query, body))
+
+    def test_accepts_json_push_when_no_token_configured(self):
+        """Backward compatible over HTTP: with no PubSub Token saved, a push without ?token is accepted."""
+        response = self._push(token="")
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.json["message"], "OK")
 
