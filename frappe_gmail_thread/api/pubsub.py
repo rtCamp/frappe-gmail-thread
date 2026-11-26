@@ -20,22 +20,26 @@ def verify_push_token(google_settings):
     verification on. Without it, anyone can POST a forged notification and trigger a
     Gmail sync for any System User's mailbox.
     """
-    expected = (
-        google_settings.get_password("custom_gmail_pubsub_token", raise_exception=False)
-        or ""
-    )
-    if not expected:
+    # The field itself (masked when set, empty when not) says whether a token is
+    # configured, so a token that is set but unreadable is refused instead of skipped.
+    if not google_settings.get("custom_gmail_pubsub_token"):
         return
-    supplied = frappe.form_dict.get("token") or ""
-    if not hmac.compare_digest(expected.encode(), supplied.encode()):
+    try:
+        expected = google_settings.get_password("custom_gmail_pubsub_token")
+    except frappe.ValidationError:
+        # e.g. a site restored with another encryption_key. Drop Frappe's decrypt
+        # message so it is not sent back to the unauthenticated caller.
+        frappe.clear_messages()
+        expected = ""
+    # request.args, not form_dict: on a JSON POST, which is what Pub/Sub sends, Frappe
+    # builds form_dict from the body alone and the query string never reaches it.
+    supplied = frappe.request.args.get("token") or ""
+    if not expected or not hmac.compare_digest(expected.encode(), supplied.encode()):
         frappe.throw(_("Invalid Pub/Sub token"), frappe.AuthenticationError)
 
 
 @frappe.whitelist(allow_guest=True, methods=["POST"])  # nosemgrep
 def callback():
-    data = frappe.request.get_data(as_text=True)
-    data = frappe.parse_json(data)
-    message = data.get("message", {}).get("data")
     google_settings = frappe.get_single("Google Settings")
     if not google_settings.enable:
         return "OK"
@@ -43,7 +47,11 @@ def callback():
         return "OK"
     if not google_settings.custom_gmail_pubsub_topic:
         return "OK"
+    # before the body is read, so an unauthenticated caller cannot reach the parsing
     verify_push_token(google_settings)
+    data = frappe.request.get_data(as_text=True)
+    data = frappe.parse_json(data)
+    message = data.get("message", {}).get("data")
     if message:
         message = b64.b64decode(message).decode("utf-8")
         try:
