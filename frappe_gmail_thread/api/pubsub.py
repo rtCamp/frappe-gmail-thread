@@ -47,7 +47,7 @@ def callback():
         return "OK"
     if not google_settings.custom_gmail_pubsub_topic:
         return "OK"
-    # before the body is read, so an unauthenticated caller cannot reach the parsing
+    # before the payload is decoded, so an unauthenticated caller cannot reach the decoding below
     verify_push_token(google_settings)
     data = frappe.request.get_data(as_text=True)
     data = frappe.parse_json(data)

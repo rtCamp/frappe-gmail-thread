@@ -87,7 +87,14 @@ class TestPubsubCallback(IntegrationTestCase):
                 patch(f"{PUBSUB_MODULE}.is_job_enqueued", return_value=False),
                 patch(f"{PUBSUB_MODULE}.frappe.enqueue") as mock_enqueue,
             ):
-                for token in (None, "", "wrong", PUBSUB_TOKEN.upper()):
+                near_misses = (
+                    PUBSUB_TOKEN.upper(),
+                    PUBSUB_TOKEN[:1],
+                    PUBSUB_TOKEN[:-1],
+                    PUBSUB_TOKEN + "x",
+                    "x" + PUBSUB_TOKEN,
+                )
+                for token in (None, "", "wrong", *near_misses):
                     request.args = {} if token is None else {"token": token}
                     with self.assertRaises(frappe.AuthenticationError):
                         callback()
@@ -128,8 +135,8 @@ class TestPubsubCallback(IntegrationTestCase):
         mock_enqueue.assert_not_called()
         self.assertNotIn("ncryption", str(frappe.local.message_log))
 
-    def test_token_is_checked_before_the_body_is_read(self):
-        """A push without a valid token is refused before its body is read, so an unauthenticated caller cannot reach the body parsing."""
+    def test_token_is_checked_before_the_payload_is_decoded(self):
+        """A push without a valid token is refused before the callback decodes its payload. Frappe has already parsed the JSON body by then; this covers the callback's own decoding."""
         request = _mock_request("[]", token=None)
         with change_settings(
             "Google Settings",

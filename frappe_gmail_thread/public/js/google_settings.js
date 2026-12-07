@@ -14,7 +14,7 @@ frappe.ui.form.on("Google Settings", {
   custom_gmail_pubsub_token: set_generate_token_label,
 
   custom_gmail_pubsub_generate_token(frm) {
-    // A random shared secret, generated in the browser so it is never a round-trip.
+    // A random shared secret, generated in the browser. It reaches the server only when the form is saved.
     const bytes = crypto.getRandomValues(new Uint8Array(24));
     const token = Array.from(bytes, (b) =>
       b.toString(16).padStart(2, "0"),
@@ -33,11 +33,5 @@ frappe.ui.form.on("Google Settings", {
           url,
         )}</code>`,
     });
-  },
-
-  custom_gmail_pubsub_clear_token(frm) {
-    // The token field is read-only, so this is the only way to turn verification off.
-    frm.set_value("custom_gmail_pubsub_token", "");
-    frappe.show_alert(__("Save this form to stop verifying Pub/Sub pushes."));
   },
 });
