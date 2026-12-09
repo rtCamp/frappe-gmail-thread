@@ -383,7 +383,7 @@ def get_email_participants(email_object, linked_user: str) -> set[str]:
         *email_object.to,
         *email_object.cc,
         *email_object.bcc,
-        linked_user,
+        frappe.get_cached_value("User", linked_user, "email"),
     }
 
 
@@ -500,7 +500,11 @@ def sync(user=None):
                             if thread_name:
                                 gmail_thread = lock_gmail_thread(thread_name)
                                 participants = get_message_participants(message_headers)
-                                participants.add(gmail_account.linked_user)
+                                participants.add(
+                                    frappe.get_cached_value(
+                                        "User", gmail_account.linked_user, "email"
+                                    )
+                                )
                                 add_participants(gmail_thread, participants, thread_id)
                             continue
                         try:
@@ -571,7 +575,11 @@ def sync(user=None):
                             involved_users.add(recipient)
                         for recipient in email_object.bcc:
                             involved_users.add(recipient)
-                        involved_users.add(gmail_account.linked_user)
+                        involved_users.add(
+                            frappe.get_cached_value(
+                                "User", gmail_account.linked_user, "email"
+                            )
+                        )
                         update_involved_users(gmail_thread, involved_users)
                         process_attachments(email, gmail_thread, email_object)
                         replace_inline_images(email, email_object)
@@ -712,7 +720,11 @@ def sync(user=None):
                                 involved_users.add(recipient)
                             for recipient in email_object.bcc:
                                 involved_users.add(recipient)
-                            involved_users.add(gmail_account.linked_user)
+                            involved_users.add(
+                                frappe.get_cached_value(
+                                    "User", gmail_account.linked_user, "email"
+                                )
+                            )
                             update_involved_users(gmail_thread, involved_users)
                             process_attachments(email, gmail_thread, email_object)
                             replace_inline_images(email, email_object)
