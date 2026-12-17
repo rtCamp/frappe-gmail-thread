@@ -37,10 +37,44 @@ class GmailInboundMail(Email):
     # Canonical Gmail quote style applied to all normalised quote containers
     _GMAIL_QUOTE_STYLE = "margin:0px 0px 0px 0.8ex;border-left:1px solid rgb(204,204,204);padding-left:1ex"
 
+    # A mail client puts a header line above the email it quotes, for example
+    # "On Mon, 14 Dec 2026 at 17:40, Jane <jane@example.com> wrote:".
+    # A long header is wrapped, so it can take up to this many lines.
+    _QUOTE_HEADER_MAX_LINES = 3
+
+    @classmethod
+    def _quote_header_start(cls, text):
+        """Return the position in `text` where the quoted email's header starts, or None."""
+        lines = text.splitlines(keepends=True)
+        starts = []
+        position = 0
+        for line in lines:
+            starts.append(position)
+            position += len(line)
+
+        for end, line in enumerate(lines):
+            # The header ends its line with "wrote:". A sentence of the sender's own
+            # that has "wrote:" in the middle of a line is not a header.
+            if not line.rstrip().endswith("wrote:"):
+                continue
+            # Go up from that line to the nearest line starting with the word "On".
+            # A blank line means there is no header here: a header is never split by one.
+            first = max(end - cls._QUOTE_HEADER_MAX_LINES, -1)
+            for start in range(end, first, -1):
+                if not lines[start].strip():
+                    break
+                if re.match(r"On\s", lines[start]):
+                    return starts[start]
+        return None
+
     def pop_down_quoted_replies(self, content, type):
         if type == "text":
-            regex = r"(\n|^)(On(.|\n)*?wrote:)((.|\n)*)"
-            return re.sub(regex, "", content)
+            # Only the quoted email is dropped. A paragraph of the reply itself that
+            # starts with "On" ("On Monday we ...", "Once ...") must stay.
+            start = self._quote_header_start(content)
+            if start is None:
+                return content
+            return content[:start].rstrip()
         if type == "html":
             if not content:
                 return content

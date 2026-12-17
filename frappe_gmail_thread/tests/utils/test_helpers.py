@@ -104,6 +104,176 @@ class TestPopDownQuotedRepliesText(IntegrationTestCase):
         result = self.mail.pop_down_quoted_replies(text, "text")
         self.assertEqual(result, text)
 
+    def test_keeps_a_paragraph_that_starts_with_on(self):
+        """A paragraph of the reply that starts with "On" is not taken for the quoted email's header."""
+        body = (
+            "Hi,\n\nThe first two days are orientation.\n\n"
+            "On Wednesday they start answering tickets.\n\n"
+            "Week 2 covers the product in depth."
+        )
+        text = (
+            body
+            + "\n\nOn Mon, 14 Dec 2026 at 17:40, A <a@example.com> wrote:\n> earlier email"
+        )
+        result = self.mail.pop_down_quoted_replies(text, "text")
+        self.assertEqual(result, body)
+
+    def test_keeps_lines_that_start_with_a_longer_word(self):
+        """Words that only begin with "On" (Once, Only, Online) do not start a quoted block."""
+        body = "Once the build is ready I will share it.\nOnly the admin can do this.\nOnline docs are updated."
+        text = (
+            body
+            + "\n\nOn Mon, 14 Dec 2026 at 17:40, A <a@example.com> wrote:\n> earlier email"
+        )
+        result = self.mail.pop_down_quoted_replies(text, "text")
+        self.assertEqual(result, body)
+
+    def test_keeps_own_line_right_above_the_quote_header(self):
+        """A reply line starting with "On" directly above the quote header, with no blank line between, is kept."""
+        text = "On Friday we ship.\nOn Mon, 14 Dec 2026 at 17:40, A <a@example.com> wrote:\n> earlier email"
+        result = self.mail.pop_down_quoted_replies(text, "text")
+        self.assertEqual(result, "On Friday we ship.")
+
+    def test_keeps_a_sentence_with_wrote_in_the_middle(self):
+        """A sentence like "On Monday X wrote: ..." that goes on after "wrote:" is the sender's own text."""
+        text = "On Monday Priya wrote: please send the file.\n\nSending it now."
+        result = self.mail.pop_down_quoted_replies(text, "text")
+        self.assertEqual(result, text)
+
+    def test_keeps_text_when_a_blank_line_separates_on_from_wrote(self):
+        """An "On ..." line separated by a blank line from the line ending in "wrote:" is not its quote header."""
+        text = "On Monday we met the client.\n\nHere is what she wrote:\nplease send the file"
+        result = self.mail.pop_down_quoted_replies(text, "text")
+        self.assertEqual(result, text)
+
+    def test_keeps_text_when_line_above_wrote_starts_with_a_longer_word(self):
+        """A line starting with "Once" just above a line ending in "wrote:" is not a quote header."""
+        text = (
+            "Once the review was done, this is what the client\nwrote:\nplease go ahead"
+        )
+        result = self.mail.pop_down_quoted_replies(text, "text")
+        self.assertEqual(result, text)
+
+    def test_keeps_text_when_on_is_not_at_the_line_start(self):
+        """The word "On" in the middle of a line does not start a quote header."""
+        text = "Notes from the On Call team, who\nwrote:\nrestart the worker"
+        result = self.mail.pop_down_quoted_replies(text, "text")
+        self.assertEqual(result, text)
+
+    def test_strips_quote_header_wrapped_inside_the_address(self):
+        """Gmail wraps a long quote header inside the sender's address; both lines and the quote go."""
+        text = (
+            "Reply body\n\n"
+            "On Mon, Dec 14, 2026 at 5:40 PM Some Long Display Name <\n"
+            "some.long.name@example.com> wrote:\n\n> earlier email"
+        )
+        result = self.mail.pop_down_quoted_replies(text, "text")
+        self.assertEqual(result, "Reply body")
+
+    def test_strips_quote_header_with_wrote_on_its_own_line(self):
+        """A quote header wrapped just before "wrote:" is stripped from its first line."""
+        text = "Reply body\n\nOn Mon, 14 Dec 2026 at 17:40, Some Name <some.name@example.com>\nwrote:\n> earlier email"
+        result = self.mail.pop_down_quoted_replies(text, "text")
+        self.assertEqual(result, "Reply body")
+
+    def test_strips_quote_header_spread_over_three_lines(self):
+        """A quote header can take three lines; it is stripped from its first one."""
+        text = (
+            "Reply body\n\n"
+            "On Mon, Dec 14, 2026 at 5:40 PM Some Very Long Display Name <\n"
+            "some.very.long.name@a-rather-long-domain.example.com>\n"
+            "wrote:\n> earlier email"
+        )
+        result = self.mail.pop_down_quoted_replies(text, "text")
+        self.assertEqual(result, "Reply body")
+
+    def test_keeps_text_when_on_line_is_too_far_above_wrote(self):
+        """An "On ..." line more than two lines above "wrote:" is too far away to be its quote header."""
+        text = (
+            "On Monday we met.\nShe read the plan.\nThen she\nwrote:\nplease go ahead"
+        )
+        result = self.mail.pop_down_quoted_replies(text, "text")
+        self.assertEqual(result, text)
+
+    def test_strips_quote_header_with_windows_line_endings(self):
+        """The quote header is found in text that uses CRLF line endings."""
+        text = "Reply body\r\n\r\nOn Mon, 14 Dec 2026 at 17:40, A <a@example.com> wrote:\r\n> earlier email\r\n"
+        result = self.mail.pop_down_quoted_replies(text, "text")
+        self.assertEqual(result, "Reply body")
+
+    def test_strips_from_the_first_quote_header(self):
+        """With several quoted emails, everything from the first quote header goes."""
+        text = (
+            "Reply body\n\n"
+            "On Tue, 15 Dec 2026 at 09:00, B <b@example.com> wrote:\n"
+            "> second email\n>\n"
+            "> On Mon, 14 Dec 2026 at 17:40, A <a@example.com> wrote:\n"
+            ">> first email\n\n"
+            "On Mon, 14 Dec 2026 at 17:40, A <a@example.com> wrote:\nfirst email again"
+        )
+        result = self.mail.pop_down_quoted_replies(text, "text")
+        self.assertEqual(result, "Reply body")
+
+    def test_returns_empty_text_for_a_quote_only_email(self):
+        """An email whose text is only the quoted email leaves no text."""
+        text = "On Mon, 14 Dec 2026 at 17:40, A <a@example.com> wrote:\n> earlier email"
+        result = self.mail.pop_down_quoted_replies(text, "text")
+        self.assertEqual(result, "")
+
+
+class TestQuotedReplyInAParsedEmail(IntegrationTestCase):
+    def test_reply_sent_from_gmail_keeps_its_whole_text(self):
+        """A reply in the form Gmail sends it (CRLF, quoted-printable, wrapped quote header) keeps all of its own text."""
+        raw = "\r\n".join(
+            [
+                "MIME-Version: 1.0",
+                "Date: Mon, 14 Dec 2026 16:09:26 +0530",
+                "Message-ID: <gmail-shape-1@example.com>",
+                "Subject: Re: Onboarding plan",
+                "From: Some Sender <some.sender@example.com>",
+                "To: recipient@example.com",
+                'Content-Type: text/plain; charset="UTF-8"',
+                "Content-Transfer-Encoding: quoted-printable",
+                "",
+                "Hi,",
+                "",
+                "The first two days are orientation.",
+                "",
+                "On Wednesday they start answering simple tickets themselves, with a senior",
+                "agent reviewing every reply before it goes out.",
+                "",
+                "Thanks,",
+                "Some Sender",
+                "",
+                "On Mon, Dec 14, 2026 at 2:47=E2=80=AFPM Some Sender <some.sender@exam=",
+                "ple.com>",
+                "wrote:",
+                "",
+                "> Hi,",
+                ">",
+                "> On Tue, Nov 24, 2026 05:03 PM, Other Person <other.person@example.com>",
+                "> wrote:",
+                ">",
+                ">> earlier email",
+                "",
+            ]
+        )
+        mail = GmailInboundMail(content=raw)
+        self.assertEqual(
+            mail.text_content.splitlines(),
+            [
+                "Hi,",
+                "",
+                "The first two days are orientation.",
+                "",
+                "On Wednesday they start answering simple tickets themselves, with a senior",
+                "agent reviewing every reply before it goes out.",
+                "",
+                "Thanks,",
+                "Some Sender",
+            ],
+        )
+
 
 class TestPopDownQuotedRepliesHtml(IntegrationTestCase):
     @classmethod
@@ -293,6 +463,22 @@ class TestCreateNewEmail(IntegrationTestCase):
         )
         new_email, _ = create_new_email(email, self.account)
         self.assertEqual(new_email.sent_or_received, "Received")
+
+    def test_stores_the_whole_reply_when_a_paragraph_starts_with_on(self):
+        """The stored plain text of a reply keeps a paragraph that starts with "On"; only the quoted email is dropped."""
+        body = (
+            "Hi,\n\nThe first two days are orientation.\n\n"
+            "On Wednesday they start answering tickets.\n\n"
+            "Week 2 covers the product in depth."
+        )
+        email = _build_email_dict(
+            msg_id="m-on-paragraph",
+            message_id="<on-paragraph-1@x.com>",
+            text_body=body
+            + "\n\nOn Mon, 14 Dec 2026 at 17:40, A <a@example.com> wrote:\n> earlier email\n",
+        )
+        new_email, _ = create_new_email(email, self.account)
+        self.assertEqual(new_email.plain_content, body)
 
     def test_appends_linked_user_to_existing_thread_involved_users(self):
         """When AlreadyExistsError fires, create_new_email first appends the gmail_account's linked_user to the existing thread's involved_users if absent."""
