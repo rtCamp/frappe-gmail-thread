@@ -160,6 +160,44 @@ class TestPopDownQuotedRepliesText(IntegrationTestCase):
         result = self.mail.pop_down_quoted_replies(text, "text")
         self.assertEqual(result, text)
 
+    def test_keeps_text_when_a_line_ends_with_another_colon(self):
+        """A line starting with "On" that ends with a colon, but not with "wrote:", is not a quote header."""
+        text = (
+            "On Monday we agreed the following:\n- ship on Friday\n- review next week"
+        )
+        result = self.mail.pop_down_quoted_replies(text, "text")
+        self.assertEqual(result, text)
+
+    def test_keeps_text_when_on_is_in_lower_case(self):
+        """A line starting with a lower-case "on" is not a quote header."""
+        text = "see the note\non Monday the client wrote:\nplease go ahead"
+        result = self.mail.pop_down_quoted_replies(text, "text")
+        self.assertEqual(result, text)
+
+    def test_keeps_text_when_on_line_is_indented(self):
+        """An indented line starting with "On" is not a quote header."""
+        text = "Notes:\n  On Monday the client wrote:\n  please go ahead"
+        result = self.mail.pop_down_quoted_replies(text, "text")
+        self.assertEqual(result, text)
+
+    def test_strips_quote_header_followed_by_spaces(self):
+        """Spaces after "wrote:" at the end of the line do not hide the quote header."""
+        text = "Reply body\n\nOn Mon, 14 Dec 2026 at 17:40, A <a@example.com> wrote:  \n> earlier email"
+        result = self.mail.pop_down_quoted_replies(text, "text")
+        self.assertEqual(result, "Reply body")
+
+    def test_keeps_leading_whitespace_of_the_reply(self):
+        """Only the end of the kept text is trimmed; its indentation at the start stays."""
+        text = "  Indented reply\n\nOn Mon, 14 Dec 2026 at 17:40, A <a@example.com> wrote:\n> earlier email"
+        result = self.mail.pop_down_quoted_replies(text, "text")
+        self.assertEqual(result, "  Indented reply")
+
+    def test_cuts_at_the_exact_place_with_windows_line_endings(self):
+        """With CRLF line endings and no blank line above the quote header, every character of the reply is kept."""
+        text = "First line\r\nSecond line\r\nReply body\r\nOn Mon, 14 Dec 2026 at 17:40, A <a@example.com> wrote:\r\n> earlier email"
+        result = self.mail.pop_down_quoted_replies(text, "text")
+        self.assertEqual(result, "First line\r\nSecond line\r\nReply body")
+
     def test_strips_quote_header_wrapped_inside_the_address(self):
         """Gmail wraps a long quote header inside the sender's address; both lines and the quote go."""
         text = (
