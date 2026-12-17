@@ -198,6 +198,14 @@ class TestPopDownQuotedRepliesText(IntegrationTestCase):
         result = self.mail.pop_down_quoted_replies(text, "text")
         self.assertEqual(result, "First line\r\nSecond line\r\nReply body")
 
+    def test_keeps_text_when_wrote_is_near_the_top_and_the_last_line_starts_with_on(
+        self,
+    ):
+        """A line ending in "wrote:" in the first lines of the text is not matched with a line at its end."""
+        text = "Here is what the client\nwrote:\nplease go ahead.\nOn Friday we ship."
+        result = self.mail.pop_down_quoted_replies(text, "text")
+        self.assertEqual(result, text)
+
     def test_strips_quote_header_wrapped_inside_the_address(self):
         """Gmail wraps a long quote header inside the sender's address; both lines and the quote go."""
         text = (
