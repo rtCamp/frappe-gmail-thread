@@ -2,9 +2,14 @@ from collections import defaultdict
 from collections.abc import Iterable
 
 import frappe
+import frappe.permissions
 import frappe.utils
 from frappe import _
 from frappe.utils.data import get_absolute_url
+
+from frappe_gmail_thread.frappe_gmail_thread.doctype.gmail_thread.gmail_thread import (
+    not_participant_message,
+)
 
 
 def parse_attachments_data(email) -> list:
@@ -191,7 +196,8 @@ def relink_gmail_thread(name: str | int, doctype: str, docname: str | int):
     # the link decides who may read the thread, so the caller must hold the
     # target's write permission, not merely the thread's
     frappe.has_permission(doctype, "write", doc=docname, throw=True)
-    thread = frappe.get_doc("Gmail Thread", name, check_permission="write")
+    thread = frappe.get_doc("Gmail Thread", name)
+    _check_can_change_link(thread)
     thread.reference_doctype = doctype
     thread.reference_name = docname
     thread.save()
@@ -203,5 +209,16 @@ def unlink_gmail_thread(name: str | int):
     thread = frappe.get_doc("Gmail Thread", name)
     thread.reference_doctype = None
     thread.reference_name = None
+    # checked after the link is cleared, as save() does, so only participants may unlink
+    _check_can_change_link(thread)
     thread.save()
     return thread.reference_name
+
+
+def _check_can_change_link(thread):
+    """Deny a user who may not write the thread, with our reason alone."""
+    # print_logs=False keeps Frappe's generic permission line out of the error
+    if not frappe.permissions.has_permission(
+        "Gmail Thread", "write", doc=thread, print_logs=False
+    ):
+        frappe.throw(not_participant_message(), frappe.PermissionError)

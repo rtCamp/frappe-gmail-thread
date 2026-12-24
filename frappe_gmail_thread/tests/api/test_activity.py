@@ -20,6 +20,16 @@ from frappe_gmail_thread.tests import (
     make_test_user,
 )
 
+OUTSIDER = "fgt-outsider@example.com"
+
+
+def make_outsider():
+    """A desk user who takes part in no thread."""
+    make_test_user(OUTSIDER)
+    # a user without roles is saved as a Website User; desk users get the Desk User role
+    frappe.db.set_value("User", OUTSIDER, "user_type", "System User")
+    frappe.clear_cache(user=OUTSIDER)
+
 
 class TestGetAttachmentsData(IntegrationTestCase):
     def test_returns_attachments_with_fresh_file_url_from_db(self):
@@ -326,6 +336,27 @@ class TestRelinkGmailThread(IntegrationTestCase):
         self.assertEqual(thread.reference_doctype, "User")
         self.assertEqual(thread.reference_name, TEST_USER)
 
+    def test_non_participant_is_told_only_why(self):
+        """A denied non-participant gets our reason alone, without Frappe's generic controller line."""
+        make_outsider()
+        make_test_gmail_thread(
+            gmail_account=self.account.name,
+            gmail_thread_id="relink-denied-thread",
+            involved_users=[],
+        )
+        frappe.clear_messages()
+        with (
+            as_user(OUTSIDER),
+            patch(
+                "frappe_gmail_thread.api.activity.frappe.has_permission",
+                return_value=True,
+            ),
+            self.assertRaises(frappe.PermissionError),
+        ):
+            relink_gmail_thread("relink-denied-thread", "User", TEST_USER)
+        messages = [m.get("message") for m in frappe.get_message_log()]
+        self.assertEqual(messages, [activity_api.not_participant_message()])
+
 
 class TestUnlinkGmailThread(IntegrationTestCase):
     @classmethod
@@ -352,3 +383,33 @@ class TestUnlinkGmailThread(IntegrationTestCase):
         thread = frappe.get_doc("Gmail Thread", "unlink-thread")
         self.assertIsNone(thread.reference_doctype)
         self.assertIsNone(thread.reference_name)
+
+    def test_only_participants_can_unlink(self):
+        """A non-participant is denied even with write access to the linked document, and is told only why."""
+        make_outsider()
+        make_test_gmail_thread(
+            gmail_account=self.account.name,
+            gmail_thread_id="unlink-denied-thread",
+            reference_doctype="User",
+            reference_name=TEST_USER,
+            status="Linked",
+            involved_users=[],
+        )
+        frappe.clear_messages()
+        with (
+            as_user(OUTSIDER),
+            patch(
+                "frappe_gmail_thread.api.activity.frappe.has_permission",
+                return_value=True,
+            ),
+            self.assertRaises(frappe.PermissionError),
+        ):
+            unlink_gmail_thread("unlink-denied-thread")
+        messages = [m.get("message") for m in frappe.get_message_log()]
+        self.assertEqual(messages, [activity_api.not_participant_message()])
+        self.assertEqual(
+            frappe.db.get_value(
+                "Gmail Thread", "unlink-denied-thread", "reference_name"
+            ),
+            TEST_USER,
+        )
