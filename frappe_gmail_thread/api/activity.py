@@ -198,20 +198,31 @@ def relink_gmail_thread(name: str | int, doctype: str, docname: str | int):
     frappe.has_permission(doctype, "write", doc=docname, throw=True)
     thread = frappe.get_doc("Gmail Thread", name)
     _check_can_change_link(thread)
+    previous = (thread.reference_doctype, thread.reference_name)
     thread.reference_doctype = doctype
     thread.reference_name = docname
     thread.save()
+    target = (doctype, str(docname))
+    if previous == target:
+        _add_link_comment(thread, _("relinked this to {0}"), target)
+    elif all(previous):
+        _add_link_comment(thread, _("relinked this from {0} to {1}"), previous, target)
+    else:
+        _add_link_comment(thread, _("linked this to {0}"), target)
     return thread.reference_name
 
 
 @frappe.whitelist(methods=["POST"])
 def unlink_gmail_thread(name: str | int):
     thread = frappe.get_doc("Gmail Thread", name)
+    previous = (thread.reference_doctype, thread.reference_name)
     thread.reference_doctype = None
     thread.reference_name = None
     # checked after the link is cleared, as save() does, so only participants may unlink
     _check_can_change_link(thread)
     thread.save()
+    if all(previous):
+        _add_link_comment(thread, _("unlinked this from {0}"), previous)
     return thread.reference_name
 
 
@@ -222,3 +233,16 @@ def _check_can_change_link(thread):
         "Gmail Thread", "write", doc=thread, print_logs=False
     ):
         frappe.throw(not_participant_message(), frappe.PermissionError)
+
+
+def _add_link_comment(thread, message, *docs):
+    # the timeline prefixes an Info comment with its owner, so it reads "<user> linked this to ..."
+    thread.add_comment(
+        "Info",
+        message.format(
+            *(
+                frappe.utils.get_link_to_form(doctype, docname)
+                for doctype, docname in docs
+            )
+        ),
+    )

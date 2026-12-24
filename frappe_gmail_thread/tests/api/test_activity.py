@@ -335,6 +335,72 @@ class TestRelinkGmailThread(IntegrationTestCase):
         thread = frappe.get_doc("Gmail Thread", "relink-thread")
         self.assertEqual(thread.reference_doctype, "User")
         self.assertEqual(thread.reference_name, TEST_USER)
+        self.assertTrue(
+            frappe.db.exists(
+                "Comment",
+                {
+                    "reference_doctype": "Gmail Thread",
+                    "reference_name": "relink-thread",
+                    "comment_type": "Info",
+                    "content": ["like", "linked this to <a%"],
+                },
+            )
+        )
+
+    def test_relink_to_another_document_logs_both_documents(self):
+        """Moving a linked thread to another document adds one "relinked this from A to B" timeline entry."""
+        make_test_gmail_thread(
+            gmail_account=self.account.name,
+            gmail_thread_id="relink-moved-thread",
+            reference_doctype="User",
+            reference_name=TEST_USER,
+            status="Linked",
+        )
+        with patch(
+            "frappe_gmail_thread.api.activity.frappe.has_permission",
+            return_value=True,
+        ):
+            relink_gmail_thread("relink-moved-thread", "User", "Administrator")
+        contents = frappe.get_all(
+            "Comment",
+            filters={
+                "reference_doctype": "Gmail Thread",
+                "reference_name": "relink-moved-thread",
+                "comment_type": "Info",
+            },
+            pluck="content",
+        )
+        self.assertEqual(len(contents), 1)
+        self.assertRegex(
+            contents[0],
+            rf"^relinked this from <a.*{TEST_USER}.* to <a.*Administrator",
+        )
+
+    def test_relink_to_same_document_logs_relinked(self):
+        """Relinking a thread to the document it is already on adds a "relinked this to A" timeline entry."""
+        make_test_gmail_thread(
+            gmail_account=self.account.name,
+            gmail_thread_id="relink-same-thread",
+            reference_doctype="User",
+            reference_name=TEST_USER,
+            status="Linked",
+        )
+        with patch(
+            "frappe_gmail_thread.api.activity.frappe.has_permission",
+            return_value=True,
+        ):
+            relink_gmail_thread("relink-same-thread", "User", TEST_USER)
+        contents = frappe.get_all(
+            "Comment",
+            filters={
+                "reference_doctype": "Gmail Thread",
+                "reference_name": "relink-same-thread",
+                "comment_type": "Info",
+            },
+            pluck="content",
+        )
+        self.assertEqual(len(contents), 1)
+        self.assertRegex(contents[0], rf"^relinked this to <a.*{TEST_USER}")
 
     def test_non_participant_is_told_only_why(self):
         """A denied non-participant gets our reason alone, without Frappe's generic controller line."""
@@ -383,6 +449,17 @@ class TestUnlinkGmailThread(IntegrationTestCase):
         thread = frappe.get_doc("Gmail Thread", "unlink-thread")
         self.assertIsNone(thread.reference_doctype)
         self.assertIsNone(thread.reference_name)
+        self.assertTrue(
+            frappe.db.exists(
+                "Comment",
+                {
+                    "reference_doctype": "Gmail Thread",
+                    "reference_name": "unlink-thread",
+                    "comment_type": "Info",
+                    "content": ["like", "unlinked this from <a%"],
+                },
+            )
+        )
 
     def test_only_participants_can_unlink(self):
         """A non-participant is denied even with write access to the linked document, and is told only why."""
