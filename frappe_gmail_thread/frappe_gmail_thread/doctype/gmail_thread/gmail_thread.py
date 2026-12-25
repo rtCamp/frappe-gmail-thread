@@ -870,9 +870,21 @@ def has_permission(doc, ptype, user):
             is not None
         ):
             return True
-        if doc.reference_doctype and doc.reference_name:
-            return frappe.has_permission(
+        if (
+            doc.reference_doctype
+            and doc.reference_name
+            and frappe.has_permission(
                 doc.reference_doctype, ptype, doc.reference_name, user=user
             )
+        ):
+            return True
+        if ptype != "create":
+            frappe.permissions.push_perm_check_log(not_participant_message())
 
     return False
+
+
+def not_participant_message():
+    return _(
+        "You can't perform this action because you are not one of the participants in this thread."
+    )

@@ -23,6 +23,7 @@ from frappe_gmail_thread.frappe_gmail_thread.doctype.gmail_thread.gmail_thread i
     is_not_found_error,
     is_rate_limit_error,
     list_label_threads,
+    not_participant_message,
     sync,
     sync_labels,
     update_involved_users,
@@ -454,6 +455,17 @@ class TestHasPermission(_GmailThreadTestCase):
             involved_users=[],
         )
         self.assertFalse(has_permission(thread, "read", TEST_USER_2))
+
+    def test_denial_tells_non_involved_user_why(self):
+        """A denied non-participant gets a plain-language reason in the permission check log."""
+        thread = make_test_gmail_thread(
+            gmail_account=self.account.name,
+            gmail_thread_id="perm-denial-message",
+            involved_users=[],
+        )
+        with patch("frappe.permissions.push_perm_check_log") as push:
+            has_permission(thread, "write", TEST_USER_2)
+        push.assert_called_once_with(not_participant_message())
 
     def test_returns_false_for_unknown_ptype_even_when_involved(self):
         """Non-Administrator gets False for any ptype outside read/write/delete/create."""
