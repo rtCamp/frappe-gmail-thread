@@ -241,7 +241,10 @@ def _add_link_comment(thread, message, *docs):
         "Info",
         message.format(
             *(
-                frappe.utils.get_link_to_form(doctype, docname)
+                # escaped, so a name holding an HTML entity is shown as typed
+                frappe.utils.get_link_to_form(
+                    doctype, docname, frappe.utils.escape_html(docname)
+                )
                 for doctype, docname in docs
             )
         ),

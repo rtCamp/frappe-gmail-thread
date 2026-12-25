@@ -402,6 +402,26 @@ class TestRelinkGmailThread(IntegrationTestCase):
         self.assertEqual(len(contents), 1)
         self.assertRegex(contents[0], rf"^relinked this to <a.*{TEST_USER}")
 
+    def test_timeline_entry_shows_document_name_as_typed(self):
+        """A document name holding an HTML entity is shown as typed, not as the symbol."""
+        make_test_gmail_thread(
+            gmail_account=self.account.name, gmail_thread_id="entity-name-thread"
+        )
+        thread = frappe.get_doc("Gmail Thread", "entity-name-thread")
+        activity_api._add_link_comment(
+            thread, "linked this to {0}", ("User", "A &copy; B")
+        )
+        content = frappe.db.get_value(
+            "Comment",
+            {
+                "reference_doctype": "Gmail Thread",
+                "reference_name": "entity-name-thread",
+                "comment_type": "Info",
+            },
+            "content",
+        )
+        self.assertIn(">A &amp;copy; B</a>", content)
+
     def test_non_participant_is_told_only_why(self):
         """A denied non-participant gets our reason alone, without Frappe's generic controller line."""
         make_outsider()
