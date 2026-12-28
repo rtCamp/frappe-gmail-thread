@@ -20,6 +20,16 @@ from frappe_gmail_thread.tests import (
     make_test_user,
 )
 
+OUTSIDER = "fgt-outsider@example.com"
+
+
+def make_outsider():
+    """A desk user who takes part in no thread."""
+    make_test_user(OUTSIDER)
+    # a user without roles is saved as a Website User; desk users get the Desk User role
+    frappe.db.set_value("User", OUTSIDER, "user_type", "System User")
+    frappe.clear_cache(user=OUTSIDER)
+
 
 class TestGetAttachmentsData(IntegrationTestCase):
     def test_returns_attachments_with_fresh_file_url_from_db(self):
@@ -325,6 +335,113 @@ class TestRelinkGmailThread(IntegrationTestCase):
         thread = frappe.get_doc("Gmail Thread", "relink-thread")
         self.assertEqual(thread.reference_doctype, "User")
         self.assertEqual(thread.reference_name, TEST_USER)
+        self.assertTrue(
+            frappe.db.exists(
+                "Comment",
+                {
+                    "reference_doctype": "Gmail Thread",
+                    "reference_name": "relink-thread",
+                    "comment_type": "Info",
+                    "content": ["like", "linked this to <a%"],
+                },
+            )
+        )
+
+    def test_relink_to_another_document_logs_both_documents(self):
+        """Moving a linked thread to another document adds one "relinked this from A to B" timeline entry."""
+        make_test_gmail_thread(
+            gmail_account=self.account.name,
+            gmail_thread_id="relink-moved-thread",
+            reference_doctype="User",
+            reference_name=TEST_USER,
+            status="Linked",
+        )
+        with patch(
+            "frappe_gmail_thread.api.activity.frappe.has_permission",
+            return_value=True,
+        ):
+            relink_gmail_thread("relink-moved-thread", "User", "Administrator")
+        contents = frappe.get_all(
+            "Comment",
+            filters={
+                "reference_doctype": "Gmail Thread",
+                "reference_name": "relink-moved-thread",
+                "comment_type": "Info",
+            },
+            pluck="content",
+        )
+        self.assertEqual(len(contents), 1)
+        self.assertRegex(
+            contents[0],
+            rf"^relinked this from <a.*{TEST_USER}.* to <a.*Administrator",
+        )
+
+    def test_relink_to_same_document_logs_relinked(self):
+        """Relinking a thread to the document it is already on adds a "relinked this to A" timeline entry."""
+        make_test_gmail_thread(
+            gmail_account=self.account.name,
+            gmail_thread_id="relink-same-thread",
+            reference_doctype="User",
+            reference_name=TEST_USER,
+            status="Linked",
+        )
+        with patch(
+            "frappe_gmail_thread.api.activity.frappe.has_permission",
+            return_value=True,
+        ):
+            relink_gmail_thread("relink-same-thread", "User", TEST_USER)
+        contents = frappe.get_all(
+            "Comment",
+            filters={
+                "reference_doctype": "Gmail Thread",
+                "reference_name": "relink-same-thread",
+                "comment_type": "Info",
+            },
+            pluck="content",
+        )
+        self.assertEqual(len(contents), 1)
+        self.assertRegex(contents[0], rf"^relinked this to <a.*{TEST_USER}")
+
+    def test_timeline_entry_shows_document_name_as_typed(self):
+        """A document name holding an HTML entity is shown as typed, not as the symbol."""
+        make_test_gmail_thread(
+            gmail_account=self.account.name, gmail_thread_id="entity-name-thread"
+        )
+        thread = frappe.get_doc("Gmail Thread", "entity-name-thread")
+        activity_api._add_link_comment(
+            thread, "linked this to {0}", ("User", "A &copy; B")
+        )
+        content = frappe.db.get_value(
+            "Comment",
+            {
+                "reference_doctype": "Gmail Thread",
+                "reference_name": "entity-name-thread",
+                "comment_type": "Info",
+            },
+            "content",
+        )
+        self.assertIn(">A &amp;copy; B</a>", content)
+
+    def test_non_participant_is_told_only_why(self):
+        """A denied non-participant gets our reason alone, without Frappe's generic controller line."""
+        make_outsider()
+        make_test_gmail_thread(
+            gmail_account=self.account.name,
+            gmail_thread_id="relink-denied-thread",
+            involved_users=[],
+        )
+        frappe.clear_messages()
+        with (
+            as_user(OUTSIDER),
+            patch(
+                "frappe_gmail_thread.api.activity.frappe.has_permission",
+                return_value=True,
+            ),
+            self.assertRaises(frappe.PermissionError),
+        ):
+            relink_gmail_thread("relink-denied-thread", "User", TEST_USER)
+        messages = [m.get("message") for m in frappe.get_message_log()]
+        self.assertEqual(messages, [activity_api.not_participant_message()])
 
 
 class TestUnlinkGmailThread(IntegrationTestCase):
@@ -352,3 +469,44 @@ class TestUnlinkGmailThread(IntegrationTestCase):
         thread = frappe.get_doc("Gmail Thread", "unlink-thread")
         self.assertIsNone(thread.reference_doctype)
         self.assertIsNone(thread.reference_name)
+        self.assertTrue(
+            frappe.db.exists(
+                "Comment",
+                {
+                    "reference_doctype": "Gmail Thread",
+                    "reference_name": "unlink-thread",
+                    "comment_type": "Info",
+                    "content": ["like", "unlinked this from <a%"],
+                },
+            )
+        )
+
+    def test_only_participants_can_unlink(self):
+        """A non-participant is denied even with write access to the linked document, and is told only why."""
+        make_outsider()
+        make_test_gmail_thread(
+            gmail_account=self.account.name,
+            gmail_thread_id="unlink-denied-thread",
+            reference_doctype="User",
+            reference_name=TEST_USER,
+            status="Linked",
+            involved_users=[],
+        )
+        frappe.clear_messages()
+        with (
+            as_user(OUTSIDER),
+            patch(
+                "frappe_gmail_thread.api.activity.frappe.has_permission",
+                return_value=True,
+            ),
+            self.assertRaises(frappe.PermissionError),
+        ):
+            unlink_gmail_thread("unlink-denied-thread")
+        messages = [m.get("message") for m in frappe.get_message_log()]
+        self.assertEqual(messages, [activity_api.not_participant_message()])
+        self.assertEqual(
+            frappe.db.get_value(
+                "Gmail Thread", "unlink-denied-thread", "reference_name"
+            ),
+            TEST_USER,
+        )
